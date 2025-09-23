@@ -1,0 +1,47 @@
+name: mock-smoke
+on: [push, pull_request]
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install Prism and jq
+        run: |
+          npm i -g @stoplight/prism-cli
+          sudo apt-get update
+          sudo apt-get -y install jq
+
+      - name: Start Prism mock
+        run: |
+          nohup prism mock apps/shared/contracts/service-gateway-back-next/openapi.yaml \
+            --host 127.0.0.1 --port 4010 > prism.log 2>&1 &
+          sleep 2
+
+      - name: Start BFF (detached)
+        run: |
+          cd apps/customer-demo/bff
+          npm ci || npm i
+          nohup bash -lc 'PORT=8081 GATEWAY_BASE_URL=http://127.0.0.1:4010 npm run dev' \
+            > ../../../../bff.log 2>&1 &
+          echo $! > ../../../../bff.pid
+          sleep 3
+
+      - name: Health
+        run: |
+          curl -sS http://localhost:8081/api/health | jq || curl -sS http://localhost:8081/api/health
+
+      - name: Menu smoke
+        run: |
+          curl -sS "http://localhost:8081/api/raw?path=/menu" | jq
+
+      - name: Show logs on failure
+        if: failure()
+        run: |
+          echo "=== prism.log ==="; tail -n 200 prism.log || true
+          echo "=== bff.log ==="; tail -n 200 bff.log || true
