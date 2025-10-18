@@ -1,0 +1,89 @@
+name: App Runner Load Test Nightly (-next)
+
+on:
+  schedule:
+    - cron: '0 2 * * *'
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    environment: dts-staging
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION || 'eu-west-1' }}
+      SERVICE_SUFFIX: -next
+      EXCLUDE_PATTERN: business
+      VUS: 5
+      # ~30 min soak: 5m ramp, 20m steady, 5m ramp down
+      STAGE_PROFILE: '[{"duration":"5m","target":5},{"duration":"20m","target":5},{"duration":"5m","target":0}]'
+      THRESHOLD_P95_MS: '1000'
+      THRESHOLD_ERROR_RATE: '0.02'
+      THRESHOLD_CHECKS: '0.99'
+      REQUEST_TIMEOUT_MS: '60000'
+      AUTH_MODE: cookie
+      LOGIN_BASE_URL: https://api-staging-user-clone.lunch.team
+      AUTO_TARGET_PATHS: '1'
+      DISCOVER_OK_PATHS: '1'
+      REQUIRE_OK_PATHS: '1'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::356975127435:role/GitHubDeploy-platform-bootstrap-staging
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Setup k6
+        uses: grafana/setup-k6@v1
+        with:
+          version: latest
+
+      - name: Run soak tests
+        env:
+          USER_EMAIL: ${{ secrets.TEST_USER_EMAIL }}
+          USER_PASS: ${{ secrets.TEST_USER_PASS }}
+        run: |
+          bash ci/perf/run-apprunner-load-tests.sh
+
+      - name: X-Ray summary (last 60 min)
+        if: always()
+        continue-on-error: true
+        run: |
+          chmod +x ci/perf/xray-summary.sh
+          export AWS_REGION=${{ env.AWS_REGION }}
+          OUT_DIR=$(./ci/perf/xray-summary.sh 60)
+          echo "XRAY_OUT_DIR=$OUT_DIR" >> $GITHUB_OUTPUT
+
+      - name: CloudWatch metrics (last 60 min)
+        if: always()
+        continue-on-error: true
+        run: |
+          chmod +x ci/perf/cw-apprunner-report.sh
+          export AWS_REGION=${{ env.AWS_REGION }}
+          ci/perf/cw-apprunner-report.sh -d 60 > /tmp/cw-apprunner.json || true
+
+      - name: Upload summaries
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: k6-summaries
+          path: /tmp/k6-summaries/*.json
+
+      - name: Upload X-Ray artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: xray-artifacts
+          path: /tmp/xray/*
+
+      - name: Upload CloudWatch metrics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cloudwatch-app-runner
+          path: /tmp/cw-apprunner.json
