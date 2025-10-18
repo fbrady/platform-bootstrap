@@ -1,0 +1,37 @@
+{
+  "service-gateway-back-next": [
+    "/v1/healthy"
+  ],
+  "service-logistic-back-next": [
+    "/v1/healthy"
+  ],
+  "service-menu-back-next": [
+    "/menu/v1/healthy"
+  ],
+  "service-monitor-back-next": [
+    "/monitor/v1/healthy"
+  ],
+  "service-order-back-next": [
+    "/order/v1/delivery-tracking-backoffice/orders",
+    "/order/v1/delivery-tracking-backoffice/list-drivers",
+    "/order/v1/healthy"
+  ],
+  "service-payment-back-next": [
+    "/payment/v1/payment/card-list",
+    "/payment/v1/healthy"
+  ],
+  "service-polygon-back-next": [
+    "/polygon/v1/healthy"
+  ],
+  "service-settings-back-next": [
+    "/settings/v1/healthy"
+  ],
+  "service-user-back-next": [
+    "/user/v1/business/",
+    "/user/v1/business/find-all-companies",
+    "/user/v1/healthy"
+  ],
+  "service-voucher-back-next": [
+    "/voucher/v1/healthy"
+  ]
+}

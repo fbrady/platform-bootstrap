@@ -1,0 +1,183 @@
+name: App Runner Load Test (-next)
+
+on:
+  workflow_dispatch:
+    inputs:
+      region:
+        description: AWS region
+        required: true
+        default: ${{ vars.AWS_REGION || 'eu-west-1' }}
+      service_suffix:
+        description: Service name suffix filter
+        required: true
+        default: "-next"
+      include_services:
+        description: Space-separated service names to include (optional)
+        required: false
+      exclude_services:
+        description: Space-separated service names to exclude (optional)
+        required: false
+      exclude_pattern:
+        description: Regex to exclude service names (e.g., 'business')
+        required: false
+      max_services:
+        description: Limit number of services (0 = all)
+        required: false
+        default: '0'
+      vus:
+        description: Virtual users (default 10)
+        required: false
+        default: '10'
+      target_paths:
+        description: Comma-separated paths or JSON array (default "/")
+        required: false
+        default: '/'
+      auto_target_paths:
+        description: Auto-compute per-service context paths (healthy endpoints)
+        required: false
+        default: 'true'
+      discover_ok_paths:
+        description: Pre-probe candidates and enforce 2xx status checks
+        required: false
+        default: 'true'
+      require_ok_paths:
+        description: Fail/skip services without 2xx/3xx endpoints in candidates
+        required: false
+        default: 'true'
+      stage_profile:
+        description: JSON array of k6 stages (optional; default profile if empty)
+        required: false
+      threshold_p95_ms:
+        description: p95 latency threshold in ms
+        required: false
+        default: '500'
+      threshold_error_rate:
+        description: http_req_failed threshold (rate)
+        required: false
+        default: '0.01'
+      threshold_checks:
+        description: checks pass rate threshold
+        required: false
+        default: '0.99'
+      request_timeout_ms:
+        description: Per-request timeout in ms
+        required: false
+        default: '60000'
+      test_header_name:
+        description: Custom test header name (optional)
+        required: false
+      test_header_value:
+        description: Custom test header value (optional)
+        required: false
+      auth_header:
+        description: Authorization header value (e.g., "Bearer <token>")
+        required: false
+      auth_mode:
+        description: Set to 'cookie' to login and use session cookie
+        required: false
+      login_base_url:
+        description: Base URL for login when auth_mode=cookie
+        required: false
+        default: 'https://api-staging-user-clone.lunch.team'
+      login_paths:
+        description: JSON array or CSV of login paths to try (optional)
+        required: false
+
+permissions:
+  id-token: write   # for OIDC to AWS
+  contents: read
+
+jobs:
+  run:
+    name: Run load tests on -next services
+    runs-on: ubuntu-latest
+    environment: dts-staging
+    concurrency:
+      group: apprunner-loadtest-${{ github.ref }}
+      cancel-in-progress: true
+    env:
+      AWS_REGION: ${{ github.event.inputs.region || vars.AWS_REGION || 'eu-west-1' }}
+      SERVICE_SUFFIX: ${{ github.event.inputs.service_suffix || '-next' }}
+      INCLUDE_SERVICES: ${{ github.event.inputs.include_services }}
+      EXCLUDE_SERVICES: ${{ github.event.inputs.exclude_services }}
+      EXCLUDE_PATTERN: ${{ github.event.inputs.exclude_pattern }}
+      MAX_SERVICES: ${{ github.event.inputs.max_services || '0' }}
+      VUS: ${{ github.event.inputs.vus || '10' }}
+      TARGET_PATHS: ${{ github.event.inputs.target_paths || '/' }}
+      AUTO_TARGET_PATHS: ${{ github.event.inputs.auto_target_paths == 'true' && '1' || '' }}
+      DISCOVER_OK_PATHS: ${{ github.event.inputs.discover_ok_paths == 'true' && '1' || '' }}
+      REQUIRE_OK_PATHS: ${{ github.event.inputs.require_ok_paths == 'true' && '1' || '' }}
+      STAGE_PROFILE: ${{ github.event.inputs.stage_profile }}
+      THRESHOLD_P95_MS: ${{ github.event.inputs.threshold_p95_ms || '500' }}
+      THRESHOLD_ERROR_RATE: ${{ github.event.inputs.threshold_error_rate || '0.01' }}
+      THRESHOLD_CHECKS: ${{ github.event.inputs.threshold_checks || '0.99' }}
+      REQUEST_TIMEOUT_MS: ${{ github.event.inputs.request_timeout_ms || '60000' }}
+      TEST_HEADER_NAME: ${{ github.event.inputs.test_header_name }}
+      TEST_HEADER_VALUE: ${{ github.event.inputs.test_header_value }}
+      AUTH_HEADER: ${{ github.event.inputs.auth_header }}
+      AUTH_MODE: ${{ github.event.inputs.auth_mode }}
+      LOGIN_BASE_URL: ${{ github.event.inputs.login_base_url }}
+      LOGIN_PATHS: ${{ github.event.inputs.login_paths }}
+      # Use repo/environment secrets for test user credentials when using cookie auth
+      USER_EMAIL: ${{ secrets.TEST_USER_EMAIL }}
+      USER_PASS: ${{ secrets.TEST_USER_PASS }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::356975127435:role/GitHubDeploy-platform-bootstrap-staging
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Setup k6
+        uses: grafana/setup-k6@v1
+        with:
+          version: latest
+
+      - name: Run load tests
+        run: |
+          bash ci/perf/run-apprunner-load-tests.sh
+
+      - name: X-Ray summary (last 30 min)
+        if: always()
+        continue-on-error: true
+        run: |
+          chmod +x ci/perf/xray-summary.sh
+          export AWS_REGION=${{ env.AWS_REGION }}
+          OUT_DIR=$(./ci/perf/xray-summary.sh 30)
+          echo "XRAY_OUT_DIR=$OUT_DIR" >> $GITHUB_OUTPUT
+
+      - name: CloudWatch metrics (last 60 min)
+        if: always()
+        continue-on-error: true
+        run: |
+          chmod +x ci/perf/cw-apprunner-report.sh
+          export AWS_REGION=${{ env.AWS_REGION }}
+          ci/perf/cw-apprunner-report.sh -d 60 > /tmp/cw-apprunner.json || true
+
+      - name: Upload k6 summaries
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: k6-summaries
+          path: /tmp/k6-summaries/*.json
+
+      - name: Upload X-Ray artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: xray-artifacts
+          path: /tmp/xray/*
+
+      - name: Upload CloudWatch metrics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cloudwatch-app-runner
+          path: /tmp/cw-apprunner.json
+  pull_request:
+    branches:
+      - main
+      - staging
